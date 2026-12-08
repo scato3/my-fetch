@@ -1,6 +1,6 @@
 {
   "name": "hsc-fetch",
-  "version": "1.1.4",
+  "version": "2.0.0",
   "description": "A small fetch-based HTTP client with token refresh, retries, timeouts and Next.js fetch options.",
   "type": "module",
   "main": "./dist/index.cjs",
