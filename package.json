@@ -1,44 +1,54 @@
 {
   "name": "hsc-fetch",
   "version": "1.1.4",
-  "main": "./dist/index.cjs",
-  "module": "./dist/index.mjs",
-  "types": "./dist/index.d.ts",
+  "description": "A small fetch-based HTTP client with token refresh, retries, timeouts and Next.js fetch options.",
   "type": "module",
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "require": "./dist/index.cjs",
-      "import": "./dist/index.mjs"
-    }
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    },
+    "./package.json": "./package.json"
   },
   "files": [
     "dist",
-    "README.md"
+    "README.md",
+    "CHANGELOG.md"
   ],
+  "sideEffects": false,
+  "engines": {
+    "node": ">=18"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/scato3/my-fetch.git"
+  },
   "scripts": {
-    "build": "rollup -c rollup.config.mjs",
-    "dev": "rollup -c rollup.config.mjs -w",
-    "type-check": "tsc --noEmit",
-    "prepare": "npm run build",
+    "build": "tsup",
+    "dev": "tsup --watch",
+    "type-check": "tsc --noEmit && tsc -p tsconfig.test.json",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:ui": "vitest --ui",
     "test:coverage": "vitest run --coverage",
-    "cypress:open": "cypress open",
-    "cypress:run": "cypress run",
-    "changelog": "conventional-changelog -p angular -i CHANGELOG.md -s",
-    "version:patch": "npm version patch",
-    "version:minor": "npm version minor",
-    "version:major": "npm version major",
     "changeset": "changeset",
-    "release": "pnpm changeset version && pnpm changeset publish"
+    "prepublishOnly": "pnpm build && pnpm test:package",
+    "release": "pnpm changeset version && pnpm changeset publish",
+    "test:package": "node scripts/smoke-package.mjs"
   },
   "keywords": [
     "api",
     "fetch",
     "typescript",
-    "jwt",
     "http-client",
     "token-management",
     "authentication",
@@ -49,46 +59,21 @@
     "http",
     "nextjs",
     "isr",
-    "hooks",
     "refresh-token",
     "error-handling",
-    "web-development",
-    "async",
-    "typescript-library",
-    "networking",
     "data-fetching",
-    "json"
+    "abort",
+    "next.js"
   ],
   "author": "Hyunsu Shin",
   "license": "MIT",
-  "dependencies": {
-    "dotenv": "^16.4.5",
-    "query-string": "^7.0.0",
-    "tslib": "^2.7.0"
-  },
   "devDependencies": {
-    "@babel/core": "^7.23.0",
-    "@babel/preset-env": "^7.22.20",
-    "@babel/preset-typescript": "^7.23.0",
     "@changesets/cli": "^2.29.7",
-    "@rollup/plugin-babel": "^6.0.4",
-    "@rollup/plugin-commonjs": "^25.0.5",
-    "@rollup/plugin-json": "^6.0.1",
-    "@rollup/plugin-node-resolve": "^15.2.3",
-    "@rollup/plugin-terser": "^0.4.4",
-    "@rollup/plugin-typescript": "^11.1.5",
-    "@supabase/supabase-js": "^2.45.6",
-    "@types/cypress": "^1.1.6",
+    "@types/node": "^20.19.25",
+    "@vitest/coverage-v8": "^4.0.8",
     "@vitest/ui": "^4.0.8",
-    "conventional-changelog-cli": "^5.0.0",
-    "core-js": "^3.33.0",
-    "cypress": "^13.17.0",
-    "happy-dom": "^20.0.10",
-    "regenerator-runtime": "^0.14.0",
-    "rollup": "^4.1.0",
-    "rollup-plugin-typescript2": "^0.36.0",
+    "tsup": "^9.0.0",
     "typescript": "^5.0.0",
-    "vitest": "^4.0.8",
-    "whatwg-fetch": "^3.6.19"
+    "vitest": "^4.0.8"
   }
 }

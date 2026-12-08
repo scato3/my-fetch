@@ -1,139 +1,112 @@
-name: Publish to npm
+name: CI / Publish
 
 on:
+  pull_request:
   push:
     branches:
-      - main
       - develop
 
+# Never run two releases at once.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'pnpm'
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run type-check
+      - run: pnpm test
+      - run: pnpm run build
+      # npm pack -> install into a fresh project -> import/require/type-check by package name.
+      - run: pnpm run test:package
+
   publish:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
     runs-on: ubuntu-latest
     permissions:
       contents: write
       id-token: write
 
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v4
         with:
           version: 10
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: '20'
           cache: 'pnpm'
           registry-url: 'https://registry.npmjs.org'
 
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Run type check
-        run: pnpm run type-check
-
-      - name: Run unit tests
-        run: pnpm test
-
-      - name: Build
-        run: pnpm run build
-
-      - name: Configure Git
-        run: |
-          git config --global user.name "github-actions[bot]"
-          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+      - run: pnpm install --frozen-lockfile
 
       - name: Check for pending changesets
         id: changesets
         run: |
           if find .changeset -maxdepth 1 -name '*.md' ! -name 'README.md' | grep -q .; then
-            echo "has_changesets=true" >> $GITHUB_OUTPUT
+            echo "has_changesets=true" >> "$GITHUB_OUTPUT"
           else
-            echo "has_changesets=false" >> $GITHUB_OUTPUT
+            echo "has_changesets=false" >> "$GITHUB_OUTPUT"
             echo "No pending changesets found. Skipping release."
           fi
 
       - name: Version packages
         if: steps.changesets.outputs.has_changesets == 'true'
-        run: pnpm changeset version
-
-      - name: Read new version
-        if: steps.changesets.outputs.has_changesets == 'true'
         id: version
         run: |
-          NEW_VERSION=$(node -p "require('./package.json').version")
-          echo "new_version=${NEW_VERSION}" >> "$GITHUB_OUTPUT"
+          pnpm changeset version
+          echo "new_version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
 
-      - name: Commit release
-        if: steps.changesets.outputs.has_changesets == 'true'
-        run: |
-          git add package.json pnpm-lock.yaml CHANGELOG.md .changeset
-          git commit -m "chore: release v${{ steps.version.outputs.new_version }} [skip ci]"
-
-      - name: Tag version
-        if: steps.changesets.outputs.has_changesets == 'true'
-        run: git tag v${{ steps.version.outputs.new_version }}
-
-      - name: Push release commit and tag
-        if: steps.changesets.outputs.has_changesets == 'true'
-        run: |
-          git push origin ${{ github.ref_name }}
-          git push origin v${{ steps.version.outputs.new_version }}
-
+      # Publish before pushing anything, so a failed publish leaves no orphan tag or release commit.
+      # prepublishOnly builds and smoke-tests dist.
       - name: Publish to npm
         if: steps.changesets.outputs.has_changesets == 'true'
-        run: pnpm changeset publish --no-git-checks
+        run: pnpm changeset publish --no-git-tag
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
-      - name: Extract CHANGELOG for current version
+      - name: Commit, tag and push release
         if: steps.changesets.outputs.has_changesets == 'true'
-        id: changelog
         env:
           VERSION: ${{ steps.version.outputs.new_version }}
         run: |
-          python - <<'PY' > /tmp/changelog.txt
-          import os
-
-          version = os.environ["VERSION"]
-          pkg = "hsc-fetch"
-          lines = []
-          with open("CHANGELOG.md", "r", encoding="utf-8") as f:
-              lines = f.readlines()
-
-          capture = False
-          collected = []
-          for line in lines:
-              if line.startswith(f"## {version}") or line.startswith(f"## {pkg}@{version}"):
-                  capture = True
-                  continue
-              if capture and line.startswith("## "):
-                  break
-              if capture:
-                  collected.append(line)
-
-          content = "".join(collected).strip() or f"Release {version}"
-          print(content)
-          with open("/tmp/changelog.txt", "w", encoding="utf-8") as f:
-              f.write(content)
-          PY
-          echo "content<<EOF" >> $GITHUB_OUTPUT
-          cat /tmp/changelog.txt >> $GITHUB_OUTPUT
-          echo "EOF" >> $GITHUB_OUTPUT
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add package.json CHANGELOG.md .changeset
+          git commit -m "chore: release v$VERSION [skip ci]"
+          git tag "v$VERSION"
+          git push origin "${{ github.ref_name }}"
+          git push origin "v$VERSION"
 
       - name: Create GitHub Release
         if: steps.changesets.outputs.has_changesets == 'true'
-        uses: actions/create-release@v1
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          tag_name: v${{ steps.version.outputs.new_version }}
-          release_name: Release v${{ steps.version.outputs.new_version }}
-          body: ${{ steps.changelog.outputs.content }}
-          draft: false
-          prerelease: false
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.version.outputs.new_version }}
+        run: |
+          # The section of CHANGELOG.md for this version, up to the next "## " heading.
+          awk -v v="$VERSION" '
+            $0 ~ "^## " v "$" { found = 1; next }
+            found && /^## / { exit }
+            found { print }
+          ' CHANGELOG.md > release-notes.md
+          [ -s release-notes.md ] || echo "Release $VERSION" > release-notes.md
+          gh release create "v$VERSION" --title "v$VERSION" --notes-file release-notes.md
