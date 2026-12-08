@@ -3,7 +3,7 @@
 // type check of both (moduleResolution node16). Catches broken exports maps, missing
 // files and bundles that crash on load, which tests on src/ cannot see.
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,7 +18,11 @@ const run = (cmd, args, cwd) => execFileSync(cmd, args, { cwd, stdio: ["ignore",
 const dir = mkdtempSync(join(tmpdir(), "hsc-fetch-consumer-"));
 
 try {
-  const [{ filename }] = JSON.parse(run("npm", ["pack", "--json", "--pack-destination", dir], root));
+  // Don't parse `npm pack --json`: its shape differs between npm versions (an array
+  // in npm 10, an object in npm 11). Just find the tarball it wrote.
+  run("npm", ["pack", "--pack-destination", dir], root);
+  const filename = readdirSync(dir).find((name) => name.endsWith(".tgz"));
+  if (!filename) throw new Error("npm pack did not produce a tarball");
   const files = {
     "package.json": JSON.stringify({ name: "consumer", private: true, type: "module" }),
     "esm.mjs": `
