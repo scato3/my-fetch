@@ -1,14 +1,25 @@
 # hsc-fetch
 
-A small, dependency-free HTTP client built on `fetch`, written in TypeScript.
+A small, dependency-free HTTP client for TypeScript, built on `fetch`.
 
-- **Token refresh**: on `401` it calls your `onRefreshToken` once, even when many requests fail together, then resends the request once with the new token.
-- **Token stays home**: the token is only sent to relative URLs, the `baseUrl` origin and origins you list in `tokenOrigins`.
-- **Retries**: network errors, timeouts and `408/429/500/502/503/504` for idempotent methods, with `Retry-After` support. You can change the policy.
+[![npm](https://img.shields.io/npm/v/hsc-fetch)](https://www.npmjs.com/package/hsc-fetch)
+
+- **Token refresh**: on `401` it calls your `onRefreshToken` once, even when many requests fail together, and resends each request once with the new token.
+- **The token only goes where you send it**: relative URLs, the `baseUrl` origin and origins you list in `tokenOrigins`.
+- **Retries**: network errors, timeouts and `408/429/500/502/503/504` for idempotent methods, honouring `Retry-After`. You can change the policy.
 - **Timeouts and cancellation**: a per-attempt timeout that also covers `getToken` and hooks, plus your own `AbortSignal`.
-- **Typed errors**: `HttpError` carries `status`, `data` and `headers`. `TimeoutError` and `RefreshTokenError` are separate classes.
+- **Typed errors**: `HttpError` carries `status`, `data` and `headers`. `TimeoutError` and `RefreshTokenError` are their own classes.
 - **Next.js**: `revalidate` and `tags` are passed to `fetch` as `next` options.
-- Works in Node.js 18+ and modern browsers. Ships ESM and CJS, no polyfills.
+- Node.js 18+ and modern browsers. ESM and CJS builds with type declarations, no polyfills, no dependencies.
+
+## Contents
+
+- [Installation](#installation)
+- [Quick start](#quick-start)
+- [Guides](#guides): authentication, other origins, errors, retries, timeouts, uploads, Next.js, hooks
+- [API reference](#api-reference)
+- [Errors](#errors)
+- [Migrating from 1.x](#migrating-from-1x)
 
 ## Installation
 
@@ -16,38 +27,24 @@ A small, dependency-free HTTP client built on `fetch`, written in TypeScript.
 npm install hsc-fetch
 ```
 
-## Usage
+## Quick start
 
 ```ts
-import Api, { HttpError } from "hsc-fetch";
+import Api from "hsc-fetch";
 
-const api = new Api({
-  baseUrl: "https://api.example.com",
-  getToken: () => localStorage.getItem("token"),
-  onRefreshToken: async () => {
-    const res = await fetch("/refresh-token", { method: "POST", credentials: "include" });
-    if (!res.ok) throw new Error("refresh failed");
-    const { token } = await res.json();
-    localStorage.setItem("token", token);
-  },
-  onRefreshTokenFailed: () => {
-    localStorage.removeItem("token");
-    window.location.href = "/login";
-  },
-});
+const api = new Api({ baseUrl: "https://api.example.com" });
 
-interface User { id: number; name: string }
-
-try {
-  const { data } = await api.get<User>({ url: "/users/1", query: { expand: ["team"] } });
-  console.log(data.name);
-} catch (error) {
-  if (error instanceof HttpError && error.status === 404) {
-    console.log("not found", error.data);
-  }
+interface User {
+  id: number;
+  name: string;
 }
 
-await api.post<User, { name: string }>({ url: "/users", body: { name: "John" } });
+const { data, status } = await api.get<User>({ url: "/users/1" });
+
+await api.post<User, { name: string }>({
+  url: "/users",
+  body: { name: "John" }, // sent as JSON
+});
 ```
 
 CommonJS:
@@ -56,125 +53,267 @@ CommonJS:
 const { Api } = require("hsc-fetch");
 ```
 
-### Cancelling a request
+## Guides
+
+### Authentication and token refresh
 
 ```ts
-const controller = new AbortController();
-api.get({ url: "/search", query: { q }, signal: controller.signal });
-controller.abort(); // rejects with an AbortError; aborted requests are never retried
+const api = new Api({
+  baseUrl: "https://api.example.com",
+  getToken: () => localStorage.getItem("token"),
+  onRefreshToken: async () => {
+    const res = await fetch("/auth/refresh", { method: "POST", credentials: "include" });
+    if (!res.ok) throw new Error("refresh failed"); // throw to signal failure
+    const { token } = await res.json();
+    localStorage.setItem("token", token);
+  },
+  onRefreshTokenFailed: () => {
+    localStorage.removeItem("token");
+    window.location.href = "/login";
+  },
+});
 ```
 
-### Uploading files
+- `getToken` is called before every attempt, so a resent request always uses the latest token.
+- When requests get `401`, `onRefreshToken` runs once and they all wait for it. Each request is then resent once. This resend does not count toward `retryCount`.
+- If `onRefreshToken` throws, the request rejects with `RefreshTokenError`. If the resent request is still `401`, it rejects with the `HttpError`. Both cases call `onRefreshTokenFailed`.
+- `authorizationType` sets the prefix (`"Bearer"` by default). Use `null` to send the raw token.
+- Pass `useToken: false` to skip the token for one request.
 
-`FormData`, `Blob`, `ArrayBuffer`, `URLSearchParams`, `ReadableStream` and strings are sent as they are, and `fetch` sets the `Content-Type` (including the multipart boundary). Any other value is sent as JSON.
+### Calling other origins
+
+The token is sent only to:
+
+1. relative URLs (`/users`),
+2. the `baseUrl` origin, or the page's origin when there is no `baseUrl`,
+3. origins listed in `tokenOrigins`.
+
+An origin is scheme + host + port, so `http://api.example.com` and `https://api.example.com:8443` both count as other origins. A request to any other origin goes out without `Authorization`, even with `useToken: true` or an `Authorization` in `config.headers`. A `401` from such an origin never triggers a refresh.
 
 ```ts
+const api = new Api({
+  baseUrl: "https://api.example.com",
+  getToken,
+  tokenOrigins: ["https://files.example.com"], // also gets the token
+});
+
+await api.get({ url: "https://files.example.com/me" }); // token sent
+await api.get({ url: "https://maps.thirdparty.com/geo" }); // no token
+
+// Other credentials for a third party: set them on that request.
+await api.get({
+  url: "https://maps.thirdparty.com/geo",
+  headers: { Authorization: `Key ${mapsKey}` },
+});
+```
+
+### Handling errors
+
+```ts
+import { HttpError, TimeoutError } from "hsc-fetch";
+
+try {
+  await api.get({ url: "/users/1" });
+} catch (error) {
+  if (error instanceof HttpError) {
+    error.status; // 404
+    error.data; // parsed error body (JSON, or text if it isn't JSON)
+    error.headers.get("x-request-id");
+  } else if (error instanceof TimeoutError) {
+    error.timeout; // ms
+  } else if (error instanceof Error && error.name === "AbortError") {
+    // cancelled by your signal
+  }
+}
+```
+
+`error.message` is the server's `message` (or `error`) field when the body has one. Otherwise it is `Request failed with status code <status>`.
+
+### Retries
+
+```ts
+await api.get({
+  url: "/reports",
+  retryCount: 3,
+  retryDelay: (attempt) => 2 ** attempt * 200, // 400, 800, 1600 ms
+});
+
+// POST is not retried by default. Opt in when repeating it is safe:
+await api.post({
+  url: "/orders",
+  body: order,
+  headers: { "Idempotency-Key": key },
+  retryCount: 2,
+  retryOn: ({ error }) => error instanceof HttpError && error.status === 503,
+});
+```
+
+- By default, `GET`, `HEAD`, `OPTIONS`, `PUT` and `DELETE` are retried on network errors, timeouts and `408/429/500/502/503/504`. `4xx` responses are never retried by default.
+- The wait is `max(retryDelay, Retry-After)`. `Retry-After` is capped at 60 s.
+- Aborted requests and `ReadableStream` bodies are never retried.
+
+### Timeouts and cancellation
+
+```ts
+const api = new Api({ baseUrl, timeout: 10_000 }); // default for every request (5000 if unset)
+
+await api.get({ url: "/slow", timeout: 30_000 }); // per request; 0 disables it
+
+const controller = new AbortController();
+const pending = api.get({ url: "/search", query: { q }, signal: controller.signal });
+controller.abort(); // pending rejects with an AbortError
+```
+
+`timeout` limits one attempt. It covers `getToken`, `beforeRequest`, `fetch`, `afterResponse` and reading the body, so a hook that hangs still ends in a `TimeoutError`. Waiting for a token refresh gets its own window of the same length, and retry delays are not counted.
+
+### Request and response bodies
+
+```ts
+// FormData, Blob, ArrayBuffer, URLSearchParams, ReadableStream and strings are sent as-is,
+// and fetch sets Content-Type (including the multipart boundary).
 const form = new FormData();
 form.append("file", file);
 await api.post({ url: "/upload", body: form });
+
+// Anything else is sent as JSON. undefined and null send no body.
+await api.patch({ url: "/settings", body: { theme: "dark" } });
+
+// Downloads
+const { data: blob } = await api.get<Blob>({ url: "/report.pdf", responseType: "blob" });
 ```
+
+With `responseType: "auto"` (the default), `*/json` and `*+json` bodies are parsed and other bodies are returned as text. `204`, `205`, `304`, `HEAD` and empty bodies give `null`.
 
 ### Next.js
 
 ```ts
 await api.get({ url: "/posts", revalidate: 60, tags: ["posts"] });
-await api.get({ url: "/me", revalidate: 0 }); // no caching
+await api.get({ url: "/me", revalidate: 0 }); // never cached
+await api.get({ url: "/config", fetchOptions: { cache: "force-cache" } });
 ```
 
-## API
+### Hooks and shared settings
+
+```ts
+const api = new Api({
+  baseUrl,
+  headers: { "X-Client": "web" }, // every request
+  fetchOptions: { credentials: "include" }, // every request
+  beforeRequest: (url, init) => {
+    init.headers["x-request-id"] = crypto.randomUUID();
+  },
+  afterResponse: (response) => {
+    if (response.status >= 500) reportToMonitoring(response);
+  },
+  onError: (error) => logger.warn(error), // once per failed request
+});
+```
+
+There are two kinds of callbacks:
+
+- **Hooks** (`beforeRequest`, `afterResponse`) run on every attempt and are part of the request. If one throws, the request fails with that error.
+- **Observers** (`onSuccess`, `onError`, `onRefreshTokenFailed`) only watch. If one throws, the error is logged with `console.error` and the request still resolves or rejects with its own result. `onError` runs once, after the last attempt.
+
+Instance hooks run before per-request hooks.
+
+## API reference
 
 ### `new Api(config?)`
 
-```ts
-interface ApiConfig {
-  baseUrl?: string;
-  headers?: HeadersInit;                       // sent with every request
-  getToken?: () => string | null | undefined | Promise<string | null | undefined>;
-  onRefreshToken?: () => unknown;              // called on 401; throw to signal failure
-  onRefreshTokenFailed?: (error: unknown) => void;
-  tokenOrigins?: string[];                     // extra origins allowed to receive the token
-  authorizationType?: "Bearer" | "Basic" | string | null; // default "Bearer"; null = raw token
-  timeout?: number;                            // default 5000 ms
-  fetchOptions?: Omit<RequestInit, "body" | "headers" | "method" | "signal">; // e.g. { credentials: "include" }
-  beforeRequest?: (url, init) => void | Promise<void>;
-  afterResponse?: (response) => void | Promise<void>;
-  onError?: (error: Error) => void;
-}
-```
+| Option | Type | Default | |
+|---|---|---|---|
+| `baseUrl` | `string` | | Prefix for relative URLs |
+| `headers` | `HeadersInit` | | Sent with every request |
+| `getToken` | `() => string \| null \| undefined \| Promise<…>` | | Called before every attempt |
+| `authorizationType` | `string \| null` | `"Bearer"` | `null` sends the raw token |
+| `tokenOrigins` | `string[]` | `[]` | Extra origins that receive the token |
+| `onRefreshToken` | `() => unknown` | | Called on `401`; throw to fail |
+| `onRefreshTokenFailed` | `(error) => void` | | Observer |
+| `timeout` | `number` (ms) | `5000` | Default per-attempt timeout |
+| `fetchOptions` | `RequestInit` without `body/headers/method/signal` | | e.g. `credentials`, `cache`, `mode` |
+| `beforeRequest` | `(url, init) => void \| Promise<void>` | | Hook |
+| `afterResponse` | `(response) => void \| Promise<void>` | | Hook |
+| `onError` | `(error) => void` | | Observer |
+
+The constructor throws a `TypeError` if `timeout` or a `tokenOrigins` entry is invalid.
 
 ### Methods
 
-`get`, `post`, `put`, `patch`, `delete`, `head`, `options` and `request` (any method). Each takes `FetchOptions` and returns `Promise<ApiResponse<T>>`.
+`get`, `post`, `put`, `patch`, `delete`, `head`, `options`, and `request` (takes a `method`, default `GET`). All return `Promise<ApiResponse<ResponseData>>`. Their type parameters are `<ResponseData, RequestBody>`. `getConfig()` returns a copy of the configuration.
+
+### Request options
+
+| Option | Type | Default | |
+|---|---|---|---|
+| `url` | `string` | required | Absolute URLs (`https://…`, `//…`) ignore `baseUrl` |
+| `method` | `string` | `"GET"` | `request()` only |
+| `body` | `RequestBody` | | See [bodies](#request-and-response-bodies) |
+| `query` | `Record<string, string \| number \| boolean \| Date \| null \| undefined \| array>` | | `null`, `undefined` and `""` are skipped, arrays repeat the key, dates use ISO strings |
+| `headers` | `HeadersInit` | | Overrides everything else |
+| `timeout` | `number` (ms) | instance `timeout` | `0` disables |
+| `retryCount` | `number` | `0` | Integer, 0–100 |
+| `retryDelay` | `number \| (attempt) => number` | `1000` | |
+| `retryOn` | `({ attempt, method, error, response }) => boolean` | see [retries](#retries) | |
+| `useToken` | `boolean` | `true` | Can only turn the token off |
+| `signal` | `AbortSignal` | | |
+| `responseType` | `"auto" \| "json" \| "text" \| "blob" \| "arrayBuffer"` | `"auto"` | |
+| `revalidate` | `number \| false` | | Next.js |
+| `tags` | `string[]` | | Next.js |
+| `fetchOptions` | `RequestInit` without `body/headers/method/signal` | | Merged over the instance's |
+| `beforeRequest`, `afterResponse` | | | Hooks |
+| `onSuccess`, `onError` | | | Observers |
+
+`timeout` and `retryDelay` must be finite numbers from 0 to 2147483647. Invalid options reject with a `TypeError` before anything is sent.
+
+### Response
 
 ```ts
-interface FetchOptions<ResponseData, RequestBody> {
-  url: string;                    // absolute URLs (https://, //cdn...) skip baseUrl
-  method?: string;                // request() only
-  body?: RequestBody;             // undefined/null = no body; see "Uploading files"
-  query?: Record<string, string | number | boolean | Date | null | undefined | Array<...>>;
-  headers?: HeadersInit;
-  timeout?: number;               // per attempt; 0 disables (see "Timeouts")
-  retryCount?: number;            // retries after the first attempt (default 0, max 100)
-  retryDelay?: number | ((attempt: number) => number); // default 1000 ms
-  retryOn?: (ctx: { attempt, method, error, response? }) => boolean;
-  useToken?: boolean;             // default true; can only turn the token off
-  signal?: AbortSignal;
-  responseType?: "auto" | "json" | "text" | "blob" | "arrayBuffer"; // default "auto"
-  revalidate?: number | false;    // Next.js
-  tags?: string[];                // Next.js
-  fetchOptions?: Omit<RequestInit, "body" | "headers" | "method" | "signal">; // credentials, cache, mode, ...
-  beforeRequest?: (url, init) => void | Promise<void>;
-  afterResponse?: (response: Response) => void | Promise<void>;
-  onSuccess?: (response: ApiResponse<ResponseData>) => void;
-  onError?: (error: Error) => void;
-}
-
 interface ApiResponse<T> {
-  data: T;              // JSON, text, Blob, ArrayBuffer, or null for empty bodies
+  data: T; // see "Request and response bodies"
   status: number;
   statusText: string;
   headers: Headers;
-  config: RequestInit;  // what was sent (headers as a lower-case plain object)
+  config: RequestInitWithNext; // what was sent; headers as a plain object with lower-case keys
 }
 ```
 
-### Behaviour details
+### Headers
 
-- **Where the token goes**: `Authorization` (from `getToken` or `config.headers`) is only sent to relative URLs, the `baseUrl` origin (or the page's origin when there is no `baseUrl`) and `tokenOrigins`. Origins compare scheme, host and port. A request to any other origin gets no token and never triggers a refresh, even with `useToken: true`. To authenticate such a request yourself, set `headers: { Authorization: ... }` on that request.
-- **Timeouts**: `timeout` is the limit for one attempt, and covers `getToken`, `beforeRequest`, `fetch`, `afterResponse` and reading the body. A hook or `getToken` that never settles still ends in `TimeoutError`, and `signal` still aborts it. Waiting for a token refresh gets a new window of the same length. The refresh itself keeps running for other requests that share it. Retry delays are not counted.
-- **Callbacks** (`onSuccess`, `onError`, `onRefreshTokenFailed`) only observe. If one throws or returns a rejected promise, the error is logged with `console.error` and the request still resolves or rejects with its own result. `onError` is called once, after the last attempt. Hooks (`beforeRequest`, `afterResponse`) are part of the request: if they throw, the request fails with that error.
-- **Validation**: `timeout` and `retryDelay` must be finite numbers between 0 and 2147483647, and `retryCount` must be an integer between 0 and 100. Anything else throws a `TypeError` before a request is sent. An invalid `tokenOrigins` entry or instance `timeout` makes the constructor throw.
+Headers are merged case-insensitively, later sources winning:
 
-- **Headers** are merged case-insensitively in this order (later wins): `accept`, `content-type` for JSON bodies, `config.headers`, `authorization`, request `headers`. `Content-Type` is only set when there is a JSON body, so plain GETs do not trigger a CORS preflight.
-- **Token refresh** happens at most once per request and does not count toward `retryCount`. If another request already changed the token while this one was in flight, the request is just resent without a new refresh. A second `401` calls `onRefreshTokenFailed` and rejects with the `HttpError`.
-- **Retries**: by default only `GET`, `HEAD`, `OPTIONS`, `PUT` and `DELETE` are retried. Pass `retryOn: () => true` to retry a `POST` you know is safe to repeat. The delay is `max(retryDelay, Retry-After)`, with `Retry-After` capped at 60 s. Stream bodies are never resent.
-- **Response body**: `204`/`205`/`304`, `HEAD` and empty bodies give `null`. `*/json` and `*+json` are parsed. An error body that can't be parsed is kept as text in `error.data`.
+1. `accept: application/json, text/plain, */*`
+2. `content-type: application/json`, only when the body is sent as JSON
+3. `config.headers`
+4. `authorization` from `getToken`
+5. the request's `headers`
 
-### Errors
+Plain `GET` requests carry no `Content-Type`, so they don't trigger a CORS preflight.
 
-| Class | When | Useful fields |
+## Errors
+
+| Error | When | Fields |
 |---|---|---|
-| `HttpError` | non-2xx response | `status`, `statusText`, `data`, `headers`, `response`, `config` |
-| `TimeoutError` | an attempt exceeded `timeout` | `timeout` |
+| `HttpError` | The response status is not 2xx | `status`, `statusText`, `data`, `headers`, `response`, `config` |
+| `TimeoutError` | An attempt, or the wait for a refresh, ran past `timeout` | `timeout` |
 | `RefreshTokenError` | `onRefreshToken` threw | `cause` |
-| `AbortError` (`name`) | your `signal` aborted | |
-| `TypeError` | network failure (from `fetch`) | |
+| `Error` named `AbortError` | Your `signal` aborted (or `signal.reason` if it is an `Error`) | |
+| `TypeError` | Network failure (from `fetch`), or an invalid option | |
+
+`isHttpError(error)` is a type guard for `HttpError`.
 
 ## Migrating from 1.x
 
-1.1.x builds crash when imported; please upgrade.
+The 1.1.x builds throw when imported, so please upgrade.
 
-- Errors are `HttpError` instead of a plain `Error`. The message is still the server's `message` field when there is one.
-- The timeout error message is now `Request timed out after <ms>ms` (class `TimeoutError`).
-- `POST` and `PATCH` are no longer retried by default, and neither are `4xx` responses. Use `retryOn` to opt back in.
-- `onError` is called once per request, not once per attempt. `afterResponse` now runs for error responses too. Exceptions thrown by `onSuccess`/`onError` are logged instead of rejecting the request.
-- The token is no longer sent to absolute URLs on other origins. Add them to `tokenOrigins` if they need it.
+- **The token is only sent to relative URLs, the `baseUrl` origin and `tokenOrigins`.** 1.x sent it to every absolute URL.
+- Errors are `HttpError`, `TimeoutError` and `RefreshTokenError` instead of plain `Error`. `HttpError.message` is still the server's `message` when there is one. The timeout message is now `Request timed out after <ms>ms`.
+- `POST`, `PATCH` and `4xx` responses are no longer retried by default. Use `retryOn` to opt in.
+- `onError` runs once per request instead of once per attempt. `afterResponse` also runs for error responses. Exceptions from `onSuccess` and `onError` are logged instead of rejecting the request.
+- `Content-Type: application/json` is only sent with a JSON body. `FormData`, strings and other `BodyInit` values are no longer passed through `JSON.stringify`. `0` and `false` are sent.
 - `response.config.headers` uses lower-case keys.
-- `Content-Type: application/json` is only sent with a JSON body.
-- `body` values like `FormData` and strings are no longer passed through `JSON.stringify`. `0` and `false` are now sent.
-- `get()` and the other method shortcuts ignore a `method` option.
-- The polyfills (`core-js`, `whatwg-fetch`) were removed. Node.js 18+ is required.
-- The ESM file is now `dist/index.js`. Import the package by name, not by path.
+- `get()` and the other shortcuts ignore a `method` option.
+- `timeout`, `retryCount` and `retryDelay` are validated.
+- The polyfills (`core-js`, `whatwg-fetch`) are gone, and Node.js 18+ is required. The ESM file is now `dist/index.js`, so import the package by name, not by file path.
 
 ## License
 
