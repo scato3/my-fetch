@@ -11,17 +11,15 @@ build/
 # 로그 파일
 *.log
 
-# 캐시 파일
-cypress/cache/
 
 # TypeScript 빌드 파일
 *.js
 *.d.ts
 
+# 커버리지
+coverage/
+
 # 운영 체제에서 생성하는 파일
 .DS_Store
 Thumbs.db
 
-# Cypress 결과물
-cypress/videos/
-cypress/screenshots/

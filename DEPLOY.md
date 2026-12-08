@@ -1,128 +1,49 @@
-# Auto Deploy (Changesets 기반)
+# 배포 가이드
 
-GitHub Actions를 통해 main 또는 develop 브랜치에 푸시하면 **Changesets**로 버전을 올리고 npm에 배포합니다. 커밋 메시지 접두사는 더 이상 버전을 결정하지 않습니다.
+[changesets](https://github.com/changesets/changesets)로 버전과 CHANGELOG를 관리하고, GitHub Actions에서 npm에 배포합니다.
 
-## 기본 흐름
-1. 기능/버그 작업 후 `pnpm changeset` 실행 → major/minor/patch 선택 → 요약 작성. 생성된 파일은 `.changeset/*.md`에 생깁니다.
-2. 코드와 함께 Changeset 파일을 커밋/PR에 포함합니다.
-3. PR을 main 또는 develop으로 머지하면 워크플로우가 실행됩니다.
-4. 워크플로우는 테스트/빌드 통과 후 pending changeset이 있을 때만:
-   - `pnpm changeset version`으로 `package.json`, `pnpm-lock.yaml`, `CHANGELOG.md`를 업데이트하고 커밋/태그(`vX.Y.Z`)를 푸시
-   - `pnpm changeset publish --no-git-checks`로 npm 배포
-   - 생성된 changelog로 GitHub Release 생성
-5. pending changeset이 없으면 배포를 건너뜁니다.
+## 1. 최초 설정
 
-## 1. npm 토큰 발급
+1. npmjs.com → Access Tokens에서 **Automation** 타입 토큰을 만듭니다.
+2. GitHub 저장소 → Settings → Secrets and variables → Actions에서 `NPM_TOKEN`으로 등록합니다.
+3. Settings → Actions → General → Workflow permissions에서 **Read and write permissions**를 켭니다. 릴리스 커밋, 태그, GitHub Release를 만들 때 필요합니다.
 
-1. [npmjs.com](https://www.npmjs.com)에 로그인
-2. 프로필 → **Access Tokens** 클릭
-3. **Generate New Token** → **Classic Token** 선택
-4. Type: **Automation** 선택 (CI/CD 용도)
-5. 생성된 토큰 복사
+## 2. 변경 사항 기록
 
-## 2. GitHub Secrets 설정
-
-1. GitHub 저장소 페이지 이동
-2. **Settings** → **Secrets and variables** → **Actions**
-3. **New repository secret** 클릭
-4. Name: `NPM_TOKEN`
-5. Secret: 복사한 npm 토큰 붙여넣기
-6. **Add secret** 클릭
-
-## 3. 배포 방법
-
-### 자동 배포 (권장)
-
-main 또는 develop 브랜치에 푸시하면 자동으로:
+코드를 바꾼 PR에 changeset을 함께 넣습니다.
 
 ```bash
-git add .
-git commit -m "feat: add new feature"
-git push origin main  # 또는 develop
+pnpm changeset
+# 변경 종류(patch / minor / major)와 설명을 입력하면 .changeset/*.md 파일이 생깁니다.
 ```
 
-**자동 실행 프로세스:**
-1. ✅ 커밋 메시지 분석
-2. ✅ Type check
-3. ✅ Build
-4. ✅ 버전 자동 증가 (커밋 메시지에 따라 major/minor/patch)
-5. ✅ Git tag 생성 및 푸시
-6. ✅ npm 배포
-7. ✅ GitHub Release 생성
+changeset이 없는 PR은 배포되지 않습니다. 문서나 테스트만 바꾼 경우에는 넣지 않아도 됩니다.
 
-### 수동 버전 관리 (선택)
+## 3. 자동 배포 흐름 (`.github/workflows/publish.yml`)
 
-특정 버전 타입으로 업그레이드하고 싶을 때:
+- **PR**: type-check → 테스트(단위 + `node:http` 통합) → build → `test:package`(`npm pack` 결과를 임시 프로젝트에 설치한 뒤 패키지 이름으로 ESM import, CJS require, TypeScript 타입 검사)
+- **develop에 push**: 위 검사가 통과하고 대기 중인 changeset이 있으면 아래 순서로 진행합니다.
+  1. `changeset version`: package.json 버전과 CHANGELOG.md를 갱신합니다.
+  2. `changeset publish`: npm에 배포합니다. `prepublishOnly`가 빌드와 `test:package`를 한 번 더 돌립니다.
+  3. 릴리스 커밋(`chore: release vX.Y.Z [skip ci]`)과 태그를 push합니다.
+  4. CHANGELOG의 해당 버전 섹션으로 GitHub Release를 만듭니다.
 
-```bash
-# Patch 버전 증가 (1.1.0 → 1.1.1)
-pnpm run version:patch
+npm 배포가 실패하면 커밋이나 태그를 push하지 않으므로, 고친 뒤 다시 push하면 됩니다.
 
-# Minor 버전 증가 (1.1.0 → 1.2.0)
-pnpm run version:minor
-
-# Major 버전 증가 (1.1.0 → 2.0.0)
-pnpm run version:major
-```
-
-## 4. 배포 확인
-
-### GitHub Actions 확인
-1. GitHub 저장소 → **Actions** 탭
-2. 최신 워크플로우 실행 상태 확인
-
-### npm 배포 확인
-```bash
-npm view hsc-fetch
-```
-
-### 버전 확인
-```bash
-npm view hsc-fetch version
-```
-
-## 5. 워크플로우 설정
-
-`.github/workflows/publish.yml` 파일에서 설정 확인 가능:
-
-- **트리거 브랜치**: main, develop
-- **자동 버전업**: patch (1.1.0 → 1.1.1)
-- **Node 버전**: 20
-- **패키지 매니저**: pnpm 10
-
-## 6. 문제 해결
-
-### npm 배포 실패 시
-- `NPM_TOKEN`이 올바르게 설정되었는지 확인
-- npm 토큰이 **Automation** 타입인지 확인
-- npm 패키지명이 이미 존재하는지 확인
-
-### Git 푸시 실패 시
-- GitHub Actions가 repo에 write 권한이 있는지 확인
-- Settings → Actions → General → Workflow permissions → Read and write permissions 체크
-
-### 버전 충돌 시
-- npm에 이미 같은 버전이 배포되어 있지 않은지 확인
-- `package.json`의 버전을 수동으로 조정
-
-## 7. 배포 스킵
-
-커밋 메시지에 `[skip ci]`를 포함하면 배포를 건너뜁니다:
-
-```bash
-git commit -m "docs: update README [skip ci]"
-```
-
-## 8. 로컬 테스트
-
-배포 전 로컬에서 빌드 테스트:
+## 4. 로컬 확인
 
 ```bash
 pnpm install
-pnpm run type-check
-pnpm run build
-
-# 버전/배포 수동 실행 (필요 시)
-# pending changeset이 있을 때만 의미가 있습니다.
-# 로컬에서 버전+배포: pnpm run release
+pnpm type-check
+pnpm test
+pnpm build
+pnpm test:coverage  # 커버리지 리포트(coverage/)
+pnpm test:package   # 패키지를 설치해서 import/require/타입 검사
+npm pack --dry-run  # 배포에 포함될 파일 확인
 ```
+
+## 5. 문제 해결
+
+- **npm 배포 실패**: `NPM_TOKEN`이 맞는지, Automation 타입인지, 같은 버전이 이미 배포되지 않았는지 확인합니다.
+- **push 실패**: Workflow permissions가 Read and write로 되어 있는지 확인합니다.
+- **배포를 건너뛰고 싶을 때**: changeset 파일을 넣지 않으면 됩니다. 커밋 메시지에 `[skip ci]`를 넣으면 워크플로 자체가 실행되지 않습니다.

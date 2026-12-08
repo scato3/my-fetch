@@ -40,8 +40,7 @@ describe('Api', () => {
         expect.objectContaining({
           method: 'GET',
           headers: expect.objectContaining({
-            'Content-Type': 'application/json',
-            'Authorization': 'Bearer test-token',
+            authorization: 'Bearer test-token',
           }),
         })
       );
@@ -128,7 +127,7 @@ describe('Api', () => {
 
       await expect(
         api.get({ url: '/users', timeout: 100 })
-      ).rejects.toThrow('Request timed out');
+      ).rejects.toThrow('Request timed out after 100ms');
     });
   });
 
@@ -150,7 +149,7 @@ describe('Api', () => {
         expect.any(String),
         expect.objectContaining({
           headers: expect.objectContaining({
-            'X-Custom-Header': 'custom-value',
+            'x-custom-header': 'custom-value',
           }),
         })
       );
@@ -170,7 +169,7 @@ describe('Api', () => {
       });
 
       const callArgs = (vi.mocked(fetch)).mock.calls[0]?.[1];
-      expect(callArgs?.headers).not.toHaveProperty('Authorization');
+      expect(callArgs?.headers).not.toHaveProperty('authorization');
     });
   });
 

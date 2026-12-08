@@ -1,45 +1,28 @@
+import { callObserver } from "./validate";
+
+/**
+ * Runs at most one refresh at a time. Callers that hit 401 while a refresh is
+ * in flight wait for the same result instead of starting another one.
+ */
 export class TokenManager {
-  private isRefreshing = false;
-  private queue: {
-    resolve: () => void;
-    reject: (reason?: any) => void;
-  }[] = [];
+  private pending: Promise<void> | null = null;
 
-  async handleRefresh(
-    onRefreshToken?: () => Promise<string | null>,
-    onRefreshTokenFailed?: () => void
+  handleRefresh(
+    onRefreshToken?: () => unknown | Promise<unknown>,
+    onRefreshTokenFailed?: (error: unknown) => void
   ): Promise<void> {
-    if (this.isRefreshing) {
-      return new Promise<void>((resolve, reject) => {
-        this.queue.push({ resolve, reject });
-      });
-    }
-
-    this.isRefreshing = true;
-
-    try {
-      await onRefreshToken?.();
-      this.resolveQueue();
-    } catch (error) {
-      onRefreshTokenFailed?.();
-      this.rejectQueue(error);
-      throw error;
-    } finally {
-      this.isRefreshing = false;
-    }
+    if (this.pending) return this.pending;
+    const run = (async () => {
+      try {
+        await onRefreshToken?.();
+      } catch (error) {
+        callObserver("onRefreshTokenFailed", onRefreshTokenFailed, error);
+        throw error;
+      }
+    })().finally(() => {
+      this.pending = null;
+    });
+    this.pending = run;
+    return run;
   }
-
-  private resolveQueue(): void {
-    while (this.queue.length) {
-      const { resolve } = this.queue.shift()!;
-      resolve();
-    }
-  }
-
-  private rejectQueue(error: any): void {
-    while (this.queue.length) {
-      const { reject } = this.queue.shift()!;
-      reject(error);
-    }
-  }
-} 
+}

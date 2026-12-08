@@ -1,48 +1,48 @@
-/* hsc-fetch ver 1.1.0 */
-
-import "core-js/stable";
-import "regenerator-runtime/runtime";
-import "whatwg-fetch";
-
-import type { ApiConfig, FetchOptions } from "./types";
-import { TokenManager } from "./utils/token";
 import { RequestHandler } from "./core/request";
+import type { ApiConfig, ApiResponse, FetchOptions } from "./types";
+import { TokenManager } from "./utils/token";
 
-// API class for handling requests and token management
-class Api {
-  private config: ApiConfig;
-  private tokenManager: TokenManager;
-  private requestHandler: RequestHandler;
+type MethodOptions<Res, Req> = Omit<FetchOptions<Res, Req>, "method">;
 
-  constructor(config: Partial<ApiConfig>) {
-    this.config = {
-      baseUrl: "",
-      getToken: () => null,
-      onRefreshToken: async () => {},
-      onRefreshTokenFailed: () => {},
-      authorizationType: "Bearer",
-      ...config,
-    };
-    this.tokenManager = new TokenManager();
-    this.requestHandler = new RequestHandler(this.tokenManager);
+export class Api {
+  private readonly config: ApiConfig;
+  private readonly requestHandler: RequestHandler;
+
+  /** Throws TypeError for an invalid timeout or tokenOrigins entry. */
+  constructor(config: ApiConfig = {}) {
+    this.config = { authorizationType: "Bearer", ...config };
+    this.requestHandler = new RequestHandler(new TokenManager(), this.config);
   }
 
-  private createRequestMethod(method: string) {
-    return <ResponseType = unknown, RequestType = unknown>(
-      options: FetchOptions<ResponseType, RequestType>
-    ) => this.requestHandler.execute<ResponseType>({ method, ...options }, this.config);
+  /** Send a request with any method (default GET). */
+  request<ResponseData = unknown, RequestBody = unknown>(
+    options: FetchOptions<ResponseData, RequestBody>
+  ): Promise<ApiResponse<ResponseData>> {
+    return this.requestHandler.execute<ResponseData>(options as FetchOptions<ResponseData>);
   }
 
-  get = this.createRequestMethod("GET");
-  post = this.createRequestMethod("POST");
-  put = this.createRequestMethod("PUT");
-  patch = this.createRequestMethod("PATCH");
-  delete = this.createRequestMethod("DELETE");
+  private method(method: string) {
+    return <ResponseData = unknown, RequestBody = unknown>(
+      options: MethodOptions<ResponseData, RequestBody>
+    ): Promise<ApiResponse<ResponseData>> =>
+      // method last, so options can't turn get() into a POST
+      this.request<ResponseData, RequestBody>({ ...options, method });
+  }
 
-  // Method to retrieve current configuration
-  getConfig() {
-    return this.config;
+  get = this.method("GET");
+  post = this.method("POST");
+  put = this.method("PUT");
+  patch = this.method("PATCH");
+  delete = this.method("DELETE");
+  head = this.method("HEAD");
+  options = this.method("OPTIONS");
+
+  /** A copy of the configuration. */
+  getConfig(): ApiConfig {
+    return { ...this.config };
   }
 }
 
 export default Api;
+export { HttpError, TimeoutError, RefreshTokenError, isHttpError } from "./errors";
+export type * from "./types";
