@@ -4,9 +4,14 @@
 
 ## 1. 최초 설정
 
-1. npmjs.com → Access Tokens에서 **Automation** 타입 토큰을 만듭니다.
-2. GitHub 저장소 → Settings → Secrets and variables → Actions에서 `NPM_TOKEN`으로 등록합니다.
-3. Settings → Actions → General → Workflow permissions에서 **Read and write permissions**를 켭니다. 릴리스 커밋, 태그, GitHub Release를 만들 때 필요합니다.
+npm 토큰 대신 **trusted publishing(OIDC)**으로 배포합니다. 저장소에 비밀값을 둘 필요가 없고, 토큰 만료 문제도 없습니다.
+
+1. npmjs.com → 패키지 `hsc-fetch` → **Settings** → **Trusted Publisher**에서 **GitHub Actions**를 선택합니다.
+   - Organization or user: `scato3`
+   - Repository: `my-fetch`
+   - Workflow filename: `publish.yml`
+2. GitHub 저장소 → Settings → Actions → General → Workflow permissions에서 **Read and write permissions**를 켭니다. 릴리스 커밋, 태그, GitHub Release를 만들 때 필요합니다.
+3. (선택) 동작을 확인한 뒤 npm 패키지 Settings → Publishing access에서 "Require two-factor authentication and disallow tokens"를 켜고, GitHub의 `NPM_TOKEN` secret을 삭제합니다.
 
 ## 2. 변경 사항 기록
 
@@ -44,6 +49,7 @@ npm pack --dry-run  # 배포에 포함될 파일 확인
 
 ## 5. 문제 해결
 
-- **npm 배포 실패**: `NPM_TOKEN`이 맞는지, Automation 타입인지, 같은 버전이 이미 배포되지 않았는지 확인합니다.
+- **npm 배포가 `E404 Not Found - PUT`으로 실패**: 인증 문제입니다. Trusted Publisher 설정의 저장소 이름과 워크플로 파일명(`publish.yml`)이 정확한지 확인합니다.
+- **같은 버전이 이미 있음**: changeset으로 버전을 올립니다.
 - **push 실패**: Workflow permissions가 Read and write로 되어 있는지 확인합니다.
 - **배포를 건너뛰고 싶을 때**: changeset 파일을 넣지 않으면 됩니다. 커밋 메시지에 `[skip ci]`를 넣으면 워크플로 자체가 실행되지 않습니다.
