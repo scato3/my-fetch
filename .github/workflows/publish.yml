@@ -14,6 +14,10 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        # 20: oldest LTS we test; 24: same Node/npm major as the publish job.
+        node: ['20', '24']
     steps:
       - uses: actions/checkout@v5
 
@@ -23,7 +27,7 @@ jobs:
 
       - uses: actions/setup-node@v5
         with:
-          node-version: '20'
+          node-version: ${{ matrix.node }}
           cache: 'pnpm'
 
       - run: pnpm install --frozen-lockfile
